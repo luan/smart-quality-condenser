@@ -1,0 +1,50 @@
+name: Publish
+# Run by hand to upload the version in info.json to the Factorio mod portal.
+# Needs a FACTORIO_API_KEY repository secret with the "ModPortal: Upload Mods" scope.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Package
+        id: package
+        run: |
+          python3 tools/package.py
+          name=$(jq -r .name info.json)
+          version=$(jq -r .version info.json)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "zip=dist/${name}_${version}.zip" >> "$GITHUB_OUTPUT"
+      - name: Upload to the mod portal
+        env:
+          FACTORIO_API_KEY: ${{ secrets.FACTORIO_API_KEY }}
+          NAME: ${{ steps.package.outputs.name }}
+          VERSION: ${{ steps.package.outputs.version }}
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          test -n "$FACTORIO_API_KEY" || { echo "::error::Add the FACTORIO_API_KEY repository secret first."; exit 1; }
+          if curl -sSf "https://mods.factorio.com/api/mods/$NAME" | jq -e --arg v "$VERSION" '.releases[]? | select(.version == $v)' > /dev/null; then
+            echo "$NAME $VERSION is already on the mod portal; nothing to upload."
+            exit 0
+          fi
+          curl -sS -H "Authorization: Bearer $FACTORIO_API_KEY" --form-string "mod=$NAME" \
+            https://mods.factorio.com/api/v2/mods/releases/init_upload > init.json
+          upload_url=$(jq -er '.upload_url' init.json) || { echo "::error::init_upload failed: $(jq -r '.message // .error // .' init.json)"; exit 1; }
+          curl -sS -F "file=@$ZIP" "$upload_url" > result.json
+          jq -e '.success == true' result.json > /dev/null || { echo "::error::Upload failed: $(cat result.json)"; exit 1; }
+          for attempt in 1 2 3 4 5 6; do
+            if curl -sSf "https://mods.factorio.com/api/mods/$NAME" | jq -e --arg v "$VERSION" '.latest_release.version == $v' > /dev/null; then
+              echo "$NAME $VERSION is live on the mod portal."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Uploaded, but the portal does not list $VERSION as the latest release yet."
+          exit 1
