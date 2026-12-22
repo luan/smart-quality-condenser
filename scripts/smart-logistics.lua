@@ -200,6 +200,47 @@ local function settings(entry)
 	end
 	return targets, qualities, ignored
 end
+-- The plan only reads targeted items at unlocked qualities, so count just those. Reading the
+-- whole network's contents for every condenser stalled large logistic networks.
+local function network_stock(net, targets, qualities)
+	local stock = {}
+	if not net then
+		return stock
+	end
+	for name in pairs(targets) do
+		for _, quality in ipairs(qualities) do
+			local count = net.get_item_count({ name = name, quality = quality })
+			if count > 0 then
+				stock[plan.key(name, quality)] = count
+			end
+		end
+	end
+	return stock
+end
+-- Rewriting unchanged sections every pass makes the logistic system re-evaluate the requester.
+local function write_requests(entry, point, filters)
+	local signature = {}
+	for i, filter in ipairs(filters) do
+		signature[i] = plan.key(filter.value.name, filter.value.quality) .. "\0" .. filter.min
+	end
+	signature = table.concat(signature, "\1")
+	if entry.request_signature == signature then
+		return
+	end
+	-- Native logistic sections have 1000 slots; use additional sections for larger configurations.
+	local count = math.max(1, math.ceil(#filters / 1000))
+	while point.sections_count < count do
+		point.add_section()
+	end
+	for i, section in ipairs(point.sections) do
+		local chunk = {}
+		for j = (i - 1) * 1000 + 1, math.min(i * 1000, #filters) do
+			chunk[#chunk + 1] = filters[j]
+		end
+		section.filters = chunk
+	end
+	entry.request_signature = signature
+end
 local function set_status(entry, message, bad)
 	entry.status = message
 	entry.status_bad = bad
@@ -212,9 +253,7 @@ local function update(entry)
 		net = nil
 	end
 	if not entry.enabled then
-		for _, section in pairs(point.sections) do
-			section.filters = {}
-		end
+		write_requests(entry, point, {})
 		if entry.paused and not condenser.custom_status then
 			condenser.disabled_by_script = false
 		end
@@ -228,7 +267,7 @@ local function update(entry)
 		return plan.make(
 			targets,
 			qualities,
-			contents(net and net.get_contents() or {}),
+			network_stock(net, targets, qualities),
 			contents(inside.get_contents()),
 			contents(input.get_contents()),
 			contents(point.targeted_items_deliver)
@@ -281,18 +320,7 @@ local function update(entry)
 	if not net then
 		filters = {}
 	end
-	-- Native logistic sections have 1000 slots; use additional sections for larger configurations.
-	local count = math.max(1, math.ceil(#filters / 1000))
-	while point.sections_count < count do
-		point.add_section()
-	end
-	for i, section in ipairs(point.sections) do
-		local chunk = {}
-		for j = (i - 1) * 1000 + 1, math.min(i * 1000, #filters) do
-			chunk[#chunk + 1] = filters[j]
-		end
-		section.filters = chunk
-	end
+	write_requests(entry, point, filters)
 	if not net then
 		set_status(entry, "No logistic network: add roboport coverage", true)
 		return
@@ -383,6 +411,7 @@ function M.on_configuration_changed()
 				end
 			end
 			entry.controller = nil
+			entry.request_signature = nil -- Rewrite requests once after an update.
 			entry.targets = entry.targets or {}
 			entry.enabled = entry.enabled or false
 			entries[entry.condenser.unit_number] = entry
@@ -393,14 +422,34 @@ function M.on_configuration_changed()
 	storage.entries = entries
 	rescan()
 end
-function M.on_tick(event)
-	if event.tick % 60 == 0 then
-		rescan()
-	end
-	for _, entry in pairs(storage.entries) do
+-- Retired target combinators can still arrive from old blueprints; adopt them once their condenser exists.
+function M.on_controller_built(controller)
+	storage.pending_controllers = storage.pending_controllers or {}
+	storage.pending_controllers[#storage.pending_controllers + 1] = controller
+end
+-- Build events create entries, so no pass scans whole surfaces; that cost grew with the map.
+function M.on_tick()
+	local entries = storage.entries
+	for id, entry in pairs(entries) do
 		if entry.condenser.valid and entry.box.valid and entry.input.valid and entry.output.valid then
 			update(entry)
+		else
+			release(entry)
+			entries[id] = nil
 		end
+	end
+	local pending = storage.pending_controllers
+	if pending and #pending > 0 then
+		local waiting = {}
+		for _, controller in ipairs(pending) do
+			if controller.valid then
+				adopt(controller, entries)
+				if controller.valid then
+					waiting[#waiting + 1] = controller
+				end
+			end
+		end
+		storage.pending_controllers = waiting
 	end
 end
 return M

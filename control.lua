@@ -235,6 +235,10 @@ function Handler.on_created_entity(event)
   elseif entity.name == mod_prefix .. "beacon-interface" then
     entity.destroy()
     return
+  -- retired target combinators from old blueprints migrate into their condenser
+  elseif entity.name == "smart-quality-condenser-targets" then
+    Smart.on_controller_built(entity)
+    return
   end
 
   local struct = new_struct(storage.structs, {
@@ -308,6 +312,7 @@ for _, event in ipairs({
     {filter = "name", name = mod_name},
     {filter = "name", name = mod_prefix .. "container"},
     {filter = "name", name = mod_prefix .. "beacon-interface"},
+    {filter = "name", name = "smart-quality-condenser-targets"},
   })
 end
 

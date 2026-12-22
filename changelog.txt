@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.4
+Date: 2026-12-21
+  Bugfixes:
+    - Fixed frame drops in bases with large logistic networks. Each condenser now counts only its targeted items instead of reading the whole network four times a second.
+    - Stopped rescanning every surface for condensers once a second. Built, cloned and removed condensers are tracked from their own events.
+    - Logistic requests are only rewritten when they change.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.3
 Date: 2026-11-12
   Bugfixes:
